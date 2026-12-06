@@ -352,7 +352,14 @@ export default {
     if (!church) return new Response('Not found', { status: 404 });
 
     // Remove leading slash, treat + as space, then decode (%2B becomes a real +)
-    const key = decodeURIComponent(url.pathname.slice(1).replace(/\+/g, ' '));
+    // A malformed %-sequence (e.g. "/%E0") makes decodeURIComponent throw, which used to
+    // surface as a Worker error page; treat it as not found instead.
+    let key;
+    try {
+      key = decodeURIComponent(url.pathname.slice(1).replace(/\+/g, ' '));
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
     if (!key) return new Response('Not found', { status: 404 });
 
     const isHead = request.method === 'HEAD';
@@ -402,6 +409,11 @@ async function handleListen(request, env, url) {
 
   const church = churchFor(env, url.hostname);
   if (!church) return new Response('Not found', { status: 404, headers });
+
+  // Refuse oversized bodies before reading them (real reports are ~150 bytes).
+  if (Number(request.headers.get('Content-Length') || 0) > 1000) {
+    return new Response('Bad request', { status: 400, headers });
+  }
 
   let body;
   try {

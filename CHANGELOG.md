@@ -2,6 +2,15 @@
 
 All notable changes to Sermon Download Stats are documented here.
 
+## Unreleased (Workers only — no plugin release needed)
+
+### Security / robustness
+- `sermon-downloads` Worker: a malformed `%`-sequence in a download URL now returns 404 instead of throwing a Worker error.
+- `/_listen`: bodies with a `Content-Length` over 1,000 bytes are refused before being read.
+- Release workflow: actions pinned to commit SHAs.
+
+Paste `workers/sermon-downloads-worker.js` into the Worker to deploy.
+
 ## 1.5.0
 
 ### Added
