@@ -3,7 +3,7 @@
  * Plugin Name:       Sermon Download Stats
  * Plugin URI:        https://github.com/ninefootone/nfo-sermon-stats
  * Description:       Shows sermon download and listening statistics from sermons.download in the WordPress dashboard.
- * Version:           1.5.0
+ * Version:           1.6.0
  * Author:            ninefootone creative
  * Author URI:        https://ninefootone.co.uk
  * Requires at least: 6.0
@@ -32,7 +32,7 @@ if ( file_exists( __DIR__ . '/lib/plugin-update-checker/plugin-update-checker.ph
 
 final class NFO_Sermon_Stats {
 
-	const VERSION          = '1.5.0';
+	const VERSION          = '1.6.0';
 	const OPTION           = 'nfo_sermon_stats_key';
 	const DEFAULT_ENDPOINT = 'https://stats.sermons.download/v1/summary';
 	const PAGE_SLUG        = 'nfo-sermon-stats';
@@ -47,6 +47,7 @@ final class NFO_Sermon_Stats {
 		add_action( 'admin_head', array( __CLASS__, 'print_styles' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( __CLASS__, 'action_links' ) );
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'enqueue_listen' ) );
+		add_action( 'admin_init', array( __CLASS__, 'register_columns' ) );
 	}
 
 	/* ---------- Listening time (front end) ---------- */
@@ -166,12 +167,144 @@ final class NFO_Sermon_Stats {
 		return $error;
 	}
 
+	/**
+	 * Per-sermon figures (/v1/items), keyed by normalised path:
+	 * total, plays, downloads, other, last_30, listened_1min (last 30 days).
+	 *
+	 * @return array|WP_Error
+	 */
+	public static function get_items( $force = false ) {
+		$key = self::get_key();
+		if ( '' === $key ) {
+			return new WP_Error( 'no_key', __( 'No stats key has been set yet.', 'nfo-sermon-stats' ) );
+		}
+		$cache_name = self::cache_name( $key ) . '_i';
+		if ( ! $force ) {
+			$cached = get_transient( $cache_name );
+			if ( is_array( $cached ) ) {
+				return $cached['ok'] ? $cached['data'] : new WP_Error( 'items', $cached['message'] );
+			}
+		}
+
+		$url      = preg_replace( '#/v1/summary/?$#', '/v1/items', self::endpoint() );
+		$response = wp_remote_get(
+			$url,
+			array(
+				'timeout'    => 8,
+				'user-agent' => 'NFO-Sermon-Stats/' . self::VERSION . '; ' . home_url(),
+				'headers'    => array(
+					'Authorization' => 'Bearer ' . $key,
+					'Accept'        => 'application/json',
+				),
+			)
+		);
+		$code = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
+		$data = $code ? json_decode( wp_remote_retrieve_body( $response ), true ) : null;
+		if ( 200 !== $code || ! is_array( $data ) || ! isset( $data['items'] ) ) {
+			$message = __( 'Per-sermon stats are not available right now.', 'nfo-sermon-stats' );
+			set_transient( $cache_name, array( 'ok' => false, 'message' => $message ), self::ERROR_TTL );
+			return new WP_Error( 'items', $message );
+		}
+
+		$map = array();
+		foreach ( (array) $data['items'] as $row ) {
+			$path = self::normalise_path( (string) ( $row['path'] ?? '' ) );
+			if ( '' === $path ) {
+				continue;
+			}
+			$entry = $map[ $path ] ?? array( 'total' => 0, 'plays' => 0, 'downloads' => 0, 'other' => 0, 'last_30' => 0, 'listened_1min' => 0 );
+			foreach ( array( 'total', 'plays', 'downloads', 'other', 'last_30' ) as $field ) {
+				$entry[ $field ] += (int) ( $row[ $field ] ?? 0 );
+			}
+			$map[ $path ] = $entry;
+		}
+		foreach ( (array) ( $data['listening_30_days'] ?? array() ) as $row ) {
+			$path = self::normalise_path( (string) ( $row['path'] ?? '' ) );
+			if ( isset( $map[ $path ] ) ) {
+				$map[ $path ]['listened_1min'] += (int) ( $row['one_minute'] ?? 0 );
+			}
+		}
+		set_transient( $cache_name, array( 'ok' => true, 'data' => $map ), self::CACHE_TTL );
+		return $map;
+	}
+
+	/** Figures for one post: its files (every sermon source meta key) added together, or null. */
+	public static function post_figures( $post_id ) {
+		$items = self::get_items();
+		if ( is_wp_error( $items ) ) {
+			return null;
+		}
+		$post_type = get_post_type( $post_id );
+		$sum       = null;
+		$seen      = array();
+		foreach ( self::sermon_sources() as $source ) {
+			if ( empty( $source['meta_key'] ) || $post_type !== ( $source['post_type'] ?? '' ) ) {
+				continue;
+			}
+			$path = self::normalise_path( (string) get_post_meta( $post_id, $source['meta_key'], true ) );
+			if ( '' === $path || isset( $seen[ $path ] ) ) {
+				continue;
+			}
+			$seen[ $path ] = true;
+			if ( null === $sum ) {
+				$sum = array( 'total' => 0, 'plays' => 0, 'downloads' => 0, 'other' => 0, 'last_30' => 0, 'listened_1min' => 0 );
+			}
+			if ( isset( $items[ $path ] ) ) {
+				foreach ( $items[ $path ] as $field => $n ) {
+					$sum[ $field ] += $n;
+				}
+			}
+		}
+		return $sum;
+	}
+
+	/* ---------- Sermon list column ---------- */
+
+	public static function register_columns() {
+		if ( '' === self::get_key() || ! current_user_can( self::capability() ) || ! apply_filters( 'nfo_sermon_stats_list_column', true ) ) {
+			return;
+		}
+		$types = array();
+		foreach ( self::sermon_sources() as $source ) {
+			if ( ! empty( $source['post_type'] ) ) {
+				$types[ $source['post_type'] ] = true;
+			}
+		}
+		foreach ( array_keys( $types ) as $type ) {
+			add_filter( "manage_{$type}_posts_columns", array( __CLASS__, 'add_column' ), 30 );
+			add_action( "manage_{$type}_posts_custom_column", array( __CLASS__, 'render_column' ), 10, 2 );
+		}
+	}
+
+	public static function add_column( $columns ) {
+		$columns['nfo_ss'] = __( 'Listens', 'nfo-sermon-stats' );
+		return $columns;
+	}
+
+	/** "42" (all time), then "12 in 30 days" underneath; the split in a tooltip. */
+	public static function render_column( $column, $post_id ) {
+		if ( 'nfo_ss' !== $column ) {
+			return;
+		}
+		$f = self::post_figures( $post_id );
+		if ( null === $f ) {
+			echo '<span aria-hidden="true">—</span>';
+			return;
+		}
+		/* translators: 1: played on the website, 2: downloaded, 3: podcast apps and other, 4: listened 1+ minute in the last 30 days */
+		$title = sprintf( __( 'Played on the website: %1$s. Downloaded: %2$s. Podcast apps and other: %3$s. Listened for 1+ minute in the last 30 days: %4$s. Each person is counted once per sermon per day.', 'nfo-sermon-stats' ), number_format_i18n( $f['plays'] ), number_format_i18n( $f['downloads'] ), number_format_i18n( $f['other'] ), number_format_i18n( $f['listened_1min'] ) );
+		echo '<span class="nfo-ss-col" title="' . esc_attr( $title ) . '"><strong>' . esc_html( number_format_i18n( $f['total'] ) ) . '</strong>';
+		/* translators: %s: number */
+		echo '<br><span class="nfo-ss-col-sub">' . esc_html( sprintf( __( '%s in 30 days', 'nfo-sermon-stats' ), number_format_i18n( $f['last_30'] ) ) ) . '</span></span>';
+	}
+
 	public static function handle_refresh() {
 		if ( ! current_user_can( self::capability() ) ) {
 			wp_die( esc_html__( 'Sorry, you are not allowed to do that.', 'nfo-sermon-stats' ), 403 );
 		}
 		check_admin_referer( 'nfo_sermon_stats_refresh' );
 		self::get_stats( true );
+		self::get_items( true );
 		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url( 'index.php?page=' . self::PAGE_SLUG ) );
 		exit;
 	}
@@ -691,6 +824,10 @@ final class NFO_Sermon_Stats {
 
 	public static function print_styles() {
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( $screen && 'edit' === $screen->base ) {
+			echo '<style>.column-nfo_ss{width:7em}.nfo-ss-col strong{font-variant-numeric:tabular-nums}.nfo-ss-col-sub{color:#646970;font-size:12px}</style>';
+			return;
+		}
 		if ( ! $screen || ! in_array( $screen->id, array( 'dashboard', 'dashboard_page_' . self::PAGE_SLUG ), true ) ) {
 			return;
 		}

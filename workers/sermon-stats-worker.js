@@ -48,7 +48,7 @@ export default {
     if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
 
     const url = new URL(request.url);
-    if (url.pathname !== '/v1/summary') return json({ error: 'Not found' }, 404);
+    if (url.pathname !== '/v1/summary' && url.pathname !== '/v1/items') return json({ error: 'Not found' }, 404);
 
     const auth = request.headers.get('Authorization') || '';
     const key = auth.startsWith('Bearer ') ? auth.slice(7).trim().toLowerCase() : '';
@@ -61,6 +61,8 @@ export default {
       if (!row) return json({ error: 'Unauthorised' }, 401);
 
       const q = (sql) => env.DB.prepare(`${BASE} ${sql}`).bind(row.church, row.church);
+
+      if (url.pathname === '/v1/items') return json(await items(env, row.church, q));
 
       const [totals, monthly, top30, topAll, countries, recent, byKind] = await env.DB.batch([
         q(`SELECT COUNT(DISTINCT ${KEY}) AS all_time,
@@ -137,6 +139,29 @@ export default {
     ctx.waitUntil(cleanUp(env));
   },
 };
+
+// Per-sermon figures for the WordPress sermon list (plugin 1.6.0+): every sermon this church
+// has, all time and last 30 days, split by how it was fetched. "other" is mostly podcast
+// apps; rows from before the split (November 2026) only count in "total".
+async function items(env, church, q) {
+  const dl = await q(`SELECT item AS path,
+              COUNT(DISTINCT ${KEY}) AS total,
+              COUNT(DISTINCT CASE WHEN kind = 'play' THEN ${KEY} END) AS plays,
+              COUNT(DISTINCT CASE WHEN kind = 'download' THEN ${KEY} END) AS downloads,
+              COUNT(DISTINCT CASE WHEN kind IS NOT NULL AND kind NOT IN ('play', 'download') THEN ${KEY} END) AS other,
+              COUNT(DISTINCT CASE WHEN downloaded_at >= date('now', '-30 days') THEN ${KEY} END) AS last_30
+       FROM d GROUP BY item`).all();
+  let listening = [];
+  try {
+    const l = await env.DB.prepare(`${LISTENS} SELECT MAX(path) AS path, COUNT(*) AS plays,
+          SUM(secs >= 60) AS one_minute
+       FROM l GROUP BY item`).bind(church).all();
+    listening = l.results;
+  } catch (err) {
+    console.error('Listening items error:', err);
+  }
+  return { church, generated_at: new Date().toISOString(), items: dl.results, listening_30_days: listening };
+}
 
 // Privacy clean-up (the retention promised in churches' privacy policies):
 //  - user_agent is deleted after 90 days (only needed for spotting bots).

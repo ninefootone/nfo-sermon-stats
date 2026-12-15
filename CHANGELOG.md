@@ -2,7 +2,14 @@
 
 All notable changes to Sermon Download Stats are documented here.
 
-## Unreleased (Workers only — no plugin release needed)
+## 1.6.0
+
+### Added
+- "Listens" column on the sermon list: each sermon's all-time total (each person once per sermon per day) and its last 30 days, with plays, downloads, podcast apps and 1-minute listens in the tooltip. Turn off with the `nfo_sermon_stats_list_column` filter.
+- Works with the new nfo-sermons plugin, which supplies its file paths through `nfo_sermon_stats_sources`.
+- Needs the updated `sermon-stats` Worker (new `/v1/items` endpoint). Paste `workers/sermon-stats-worker.js` into the Worker before updating the plugin; until then the column shows a dash.
+
+## Worker changes (released with 1.6.0)
 
 ### Added
 - `sermon-downloads` Worker: byte ranges. A `Range: bytes=…` request gets `206 Partial Content` with just that part (`416` past the end), and every response says `Accept-Ranges: bytes`. Apple Podcasts requires this, and seeking in a web player no longer restarts the download. Counting is unchanged: only a request with no range, or one starting at byte 0, is logged.
