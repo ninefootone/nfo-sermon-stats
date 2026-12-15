@@ -13,6 +13,11 @@
 
 const BASE_DOMAIN = '.sermons.download';
 
+const MEDIA_TYPES = {
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', pdf: 'application/pdf',
+};
+
 // User agents that are never a person listening to a sermon.
 // Two lists: our own (case-insensitive, for things seen in our logs), and OPAWG's shared
 // podcast bot list (refresh with `node workers/update-bot-list.mjs`, then paste this file).
@@ -396,7 +401,15 @@ export default {
     const filename = key.split('/').pop();
     const headers = new Headers();
     object.writeHttpMetadata(headers);
-    if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream');
+    // Files uploaded by some tools carry a wrong type (e.g. application/x-www-form-urlencoded),
+    // which Apple Podcasts and some players reject. Media files get the type their extension says.
+    const ext = (filename.split('.').pop() || '').toLowerCase();
+    const stored = (headers.get('Content-Type') || '').toLowerCase();
+    if (MEDIA_TYPES[ext] && !stored.startsWith(MEDIA_TYPES[ext].split('/')[0] + '/')) {
+      headers.set('Content-Type', MEDIA_TYPES[ext]);
+    } else if (!stored) {
+      headers.set('Content-Type', 'application/octet-stream');
+    }
     headers.set('Accept-Ranges', 'bytes');
     headers.set('ETag', object.httpEtag);
     if (wanted) {

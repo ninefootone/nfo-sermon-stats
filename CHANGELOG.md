@@ -9,6 +9,11 @@ All notable changes to Sermon Download Stats are documented here.
 - Works with the new nfo-sermons plugin, which supplies its file paths through `nfo_sermon_stats_sources`.
 - Needs the updated `sermon-stats` Worker (new `/v1/items` endpoint). Paste `workers/sermon-stats-worker.js` into the Worker before updating the plugin; until then the column shows a dash.
 
+## Unreleased (Workers only — no plugin release needed)
+
+### Fixed
+- `sermon-downloads` Worker: media files with a wrong stored type (e.g. `application/x-www-form-urlencoded` from some upload tools) are now served with the type their extension says (`audio/mpeg` for .mp3). Apple Podcasts and some players reject the wrong type.
+
 ## Worker changes (released with 1.6.0)
 
 ### Added
