@@ -277,11 +277,11 @@ final class NFO_Sermon_Stats {
 	}
 
 	public static function add_column( $columns ) {
-		$columns['nfo_ss'] = __( 'Listens', 'nfo-sermon-stats' );
+		$columns['nfo_ss'] = __( 'Stats', 'nfo-sermon-stats' );
 		return $columns;
 	}
 
-	/** "42" (all time), then "12 in 30 days" underneath; the split in a tooltip. */
+	/** Total (all time), then plays and downloads underneath; more in the tooltip. */
 	public static function render_column( $column, $post_id ) {
 		if ( 'nfo_ss' !== $column ) {
 			return;
@@ -291,11 +291,13 @@ final class NFO_Sermon_Stats {
 			echo '<span aria-hidden="true">—</span>';
 			return;
 		}
-		/* translators: 1: played on the website, 2: downloaded, 3: podcast apps and other, 4: listened 1+ minute in the last 30 days */
-		$title = sprintf( __( 'Played on the website: %1$s. Downloaded: %2$s. Podcast apps and other: %3$s. Listened for 1+ minute in the last 30 days: %4$s. Each person is counted once per sermon per day.', 'nfo-sermon-stats' ), number_format_i18n( $f['plays'] ), number_format_i18n( $f['downloads'] ), number_format_i18n( $f['other'] ), number_format_i18n( $f['listened_1min'] ) );
-		echo '<span class="nfo-ss-col" title="' . esc_attr( $title ) . '"><strong>' . esc_html( number_format_i18n( $f['total'] ) ) . '</strong>';
-		/* translators: %s: number */
-		echo '<br><span class="nfo-ss-col-sub">' . esc_html( sprintf( __( '%s in 30 days', 'nfo-sermon-stats' ), number_format_i18n( $f['last_30'] ) ) ) . '</span></span>';
+		$downloaded = $f['downloads'] + $f['other']; // Podcast apps download the file too.
+		/* translators: 1: all-time total, 2: last 30 days, 3: downloaded from the website, 4: podcast apps and other, 5: listened 1+ minute in the last 30 days */
+		$title = sprintf( __( 'All time: %1$s (each person once per sermon per day). Last 30 days: %2$s. Downloads: %3$s from the website, %4$s from podcast apps. Listened for 1+ minute in the last 30 days: %5$s.', 'nfo-sermon-stats' ), number_format_i18n( $f['total'] ), number_format_i18n( $f['last_30'] ), number_format_i18n( $f['downloads'] ), number_format_i18n( $f['other'] ), number_format_i18n( $f['listened_1min'] ) );
+		echo '<span class="nfo-ss-col" title="' . esc_attr( $title ) . '"><strong>' . esc_html( number_format_i18n( $f['total'] ) ) . '</strong><br><span class="nfo-ss-col-sub">';
+		/* translators: 1: plays on the website, 2: downloads */
+		echo esc_html( sprintf( __( '%1$s played · %2$s downloaded', 'nfo-sermon-stats' ), number_format_i18n( $f['plays'] ), number_format_i18n( $downloaded ) ) );
+		echo '</span></span>';
 	}
 
 	public static function handle_refresh() {
@@ -825,7 +827,7 @@ final class NFO_Sermon_Stats {
 	public static function print_styles() {
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
 		if ( $screen && 'edit' === $screen->base ) {
-			echo '<style>.column-nfo_ss{width:7em}.nfo-ss-col strong{font-variant-numeric:tabular-nums}.nfo-ss-col-sub{color:#646970;font-size:12px}</style>';
+			echo '<style>.column-nfo_ss{width:9em}.nfo-ss-col strong{font-variant-numeric:tabular-nums}.nfo-ss-col-sub{color:#646970;font-size:12px}</style>';
 			return;
 		}
 		if ( ! $screen || ! in_array( $screen->id, array( 'dashboard', 'dashboard_page_' . self::PAGE_SLUG ), true ) ) {
