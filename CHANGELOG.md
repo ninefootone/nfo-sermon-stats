@@ -4,6 +4,9 @@ All notable changes to Sermon Download Stats are documented here.
 
 ## Unreleased (Workers only — no plugin release needed)
 
+### Added
+- `sermon-downloads` Worker: byte ranges. A `Range: bytes=…` request gets `206 Partial Content` with just that part (`416` past the end), and every response says `Accept-Ranges: bytes`. Apple Podcasts requires this, and seeking in a web player no longer restarts the download. Counting is unchanged: only a request with no range, or one starting at byte 0, is logged.
+
 ### Security / robustness
 - `sermon-downloads` Worker: a malformed `%`-sequence in a download URL now returns 404 instead of throwing a Worker error.
 - `/_listen`: bodies with a `Content-Length` over 1,000 bytes are refused before being read.

@@ -363,15 +363,48 @@ export default {
     if (!key) return new Response('Not found', { status: 404 });
 
     const isHead = request.method === 'HEAD';
-    const object = isHead ? await church.bucket.head(key) : await church.bucket.get(key);
+    const rangeHeader = (request.headers.get('Range') || '').trim();
+
+    // A GET with a byte range sends just that part (206). Podcast apps (Apple checks this)
+    // and the website player's seek bar depend on it. The file's size is needed to check the
+    // range, so only those requests pay for the extra metadata read.
+    let object;
+    let size;
+    let wanted = null;
+    if (isHead) {
+      object = await church.bucket.head(key);
+    } else if (rangeHeader) {
+      const head = await church.bucket.head(key);
+      if (!head) return new Response('File not found', { status: 404 });
+      size = head.size;
+      wanted = parseRange(rangeHeader, size);
+      if (wanted === 'unsatisfiable') {
+        return new Response('Range not satisfiable', {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes' },
+        });
+      }
+      object = await church.bucket.get(
+        key,
+        wanted ? { range: { offset: wanted.start, length: wanted.end - wanted.start + 1 } } : {}
+      );
+    } else {
+      object = await church.bucket.get(key);
+    }
     if (!object) return new Response('File not found', { status: 404 });
 
     const filename = key.split('/').pop();
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream');
-    headers.set('Content-Length', String(object.size));
+    headers.set('Accept-Ranges', 'bytes');
     headers.set('ETag', object.httpEtag);
+    if (wanted) {
+      headers.set('Content-Range', `bytes ${wanted.start}-${wanted.end}/${size}`);
+      headers.set('Content-Length', String(wanted.end - wanted.start + 1));
+    } else {
+      headers.set('Content-Length', String(object.size));
+    }
     headers.set(
       'Content-Disposition',
       `attachment; filename="${filename.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(filename)}`
@@ -379,13 +412,35 @@ export default {
 
     // Log real downloads only: not HEAD checks, and not follow-up chunk requests
     // (a Range request that doesn't start at byte 0 is the same download continuing).
-    const range = (request.headers.get('Range') || '').trim();
-    const isFirstChunk = range === '' || /^bytes=0-/i.test(range);
+    const isFirstChunk = rangeHeader === '' || /^bytes=0-/i.test(rangeHeader);
     if (!isHead && isFirstChunk) ctx.waitUntil(logDownload(env, request, church.slug, key, filename));
 
-    return new Response(isHead ? null : object.body, { headers });
+    return new Response(isHead ? null : object.body, { status: wanted ? 206 : 200, headers });
   },
 };
+
+// "bytes=0-99", "bytes=100-" or "bytes=-500" → { start, end } (inclusive) within a file of
+// `size` bytes. null = no range, or one we don't handle (several ranges, other units): the
+// whole file is sent with 200, which HTTP allows. 'unsatisfiable' = starts past the end.
+function parseRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(header || '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start;
+  let end;
+  if (m[1] === '') {
+    // Suffix range: the last N bytes.
+    const n = parseInt(m[2], 10);
+    if (n === 0) return 'unsatisfiable';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = parseInt(m[1], 10);
+    end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1);
+    if (start >= size) return 'unsatisfiable';
+    if (end < start) return null;
+  }
+  return { start, end };
+}
 
 // ---------- Listening time (plugin 1.5.0+) ----------
 // The plugin's player script sends {s: session, p: path, l: seconds played, d: duration}
